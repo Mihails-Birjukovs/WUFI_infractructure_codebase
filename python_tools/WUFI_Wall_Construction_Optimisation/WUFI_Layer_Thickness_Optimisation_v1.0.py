@@ -1,5 +1,20 @@
 #%%
 from pathlib import Path
+import sys
+
+# Direct script execution from a repository checkout remains supported.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from python_tools.wufi_project_serializer import (
+    canonical_checksum, crc32_mpeg2, parse_model,
+    thickness as validate_thickness, validate_layer_thickness,
+)
+# Explicit migration entry points: require a CaseRequest and scientific callbacks.
+# The historical batch/summary/ranking routines below are not admitted by this API.
+from python_tools.wufi_qualified_optimizer import (
+    evaluate_case as evaluate_qualified_case,
+    evaluate_sweep as evaluate_qualified_sweep,
+)
 import zipfile
 import xml.etree.ElementTree as ET
 import shutil
@@ -14,23 +29,9 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 # Internal checksum setting used by WUFI project files.
 
-POLYNOMIAL = 0x04C11DB7
 
 #%% Helper function
 
-def crc32_mpeg2(data: bytes) -> int:
-    crc = 0xFFFFFFFF
-
-    for byte in data:
-        crc ^= byte << 24
-
-        for _ in range(8):
-            if crc & 0x80000000:
-                crc = ((crc << 1) ^ POLYNOMIAL) & 0xFFFFFFFF
-            else:
-                crc = (crc << 1) & 0xFFFFFFFF
-
-    return crc
 
 def build(items):
     """Join a list of 0/1 values into one continuous string."""
@@ -90,10 +91,7 @@ def count_valid_monitors(case):
     case_name = case.findtext("Name", default="unnamed case")
     for ordinal, layer in enumerate(case.findall("./Component/Layers/Layer"), 1):
         layer_index = layer.get("Index", str(ordinal))
-        scalar = layer.find('./Scalars/Scalar[@name="Thickness"]')
-        thickness = xml_number(scalar.get("value", "") if scalar is not None else "")
-        if thickness <= 0:
-            raise ValueError(f"Layer {layer_index}: thickness must be positive")
+        thickness = float(validate_layer_thickness(layer))
 
         for index, monitor in enumerate(
             layer.findall("./MonitorPositions/MonitorPosition"), 1
@@ -276,9 +274,7 @@ def calculate_u_value(xml_file: Path) -> float:
                 f"Layer {layer_index} thermal conductivity must be positive"
             )
 
-        thickness = parse_xml_number(thickness_scalar.get("value"))
-        if thickness <= 0:
-            raise ValueError(f"Layer {layer_index} thickness must be positive")
+        thickness = float(validate_layer_thickness(layer))
         total_resistance += thickness / conductivity
 
     if total_resistance <= 0:
@@ -338,14 +334,33 @@ def create_comp_xml_files(
         )
 
     orig_xml_file = xml_files[0]
+    source_root = parse_model(orig_xml_file.read_bytes())
+    original_thickness = None
+    has_file_ic = False
+    if variable == "Thickness":
+        cases = source_root.findall("./Cases/Case")
+        if len(cases) != 1:
+            raise ValueError("Thickness editing requires an explicit single case")
+        component = cases[0].find("Component")
+        source_layer = component.find(f"./Layers/Layer[@Index='{Layer_id}']")
+        if source_layer is None:
+            raise ValueError(f"Layer with Index={Layer_id} was not found")
+        original_thickness = validate_layer_thickness(source_layer)
+        # Conservative until an explicit layer-aware IC transformation is integrated.
+        has_file_ic = any((component.findtext(tag) or "").strip()
+                          for tag in ("FileInitialRH", "FileInitialTemp"))
     created_xml_files = []
     # Keep the existing three-decimal names whenever they preserve the value.
     # Finer candidates need more precision to avoid overwriting another run.
     labels = []
     for value in variable_values:
         number = float(value)
-        if not math.isfinite(number) or (variable == "Thickness" and number <= 0):
+        if not math.isfinite(number):
             raise ValueError(f"Invalid {variable} candidate: {value!r}")
+        if variable == "Thickness":
+            candidate_thickness = validate_thickness(value)
+            if has_file_ic and candidate_thickness != original_thickness:
+                raise ValueError("Thickness edit with file-based IC requires explicit coordinate/profile transformation")
         label = f"{number:.3f}"
         labels.append(label if float(label) == number else f"{number:.12g}")
     if len(set(labels)) != len(labels):
@@ -413,6 +428,7 @@ def create_comp_xml_files(
             encoding="utf-8",
             xml_declaration=True,
         )
+        parse_model(copied_xml.read_bytes())
         created_xml_files.append(copied_xml)
 
         print(
@@ -440,11 +456,8 @@ def create_checksum_files(
 
         checksum_path = dir/"~Checksum"
 
-        checksum = crc32_mpeg2(xml_data)
-
-        checksum_path.write_text(
-            f"{xml_file_local_path.name}={checksum:08X}\n",
-            encoding="ascii",
+        checksum_path.write_bytes(
+            canonical_checksum(xml_data, xml_file_local_path.name),
         )
 
 def zip_comp_wufi_dirs(
@@ -1230,10 +1243,11 @@ def optimise_thickness(
     if not minimum_step <= initial_step <= maximum_step:
         raise ValueError("Require minimum_step <= initial_step <= maximum_step")
     lower, upper = evaluation_settings["variable_bounds"]
-    if not (math.isfinite(lower) and math.isfinite(upper) and 0 < lower <= upper):
-        raise ValueError("Thickness bounds must be finite, positive and ordered")
-    if not math.isfinite(initial_thickness):
-        raise ValueError("Initial thickness must be finite")
+    validate_thickness(lower)
+    validate_thickness(upper)
+    if not (math.isfinite(lower) and math.isfinite(upper) and lower <= upper):
+        raise ValueError("Thickness bounds must be finite, >= 0.001 m and ordered")
+    validate_thickness(initial_thickness)
 
     cache = {}
     history = []
