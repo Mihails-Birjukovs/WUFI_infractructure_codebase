@@ -9,6 +9,12 @@ from python_tools.wufi_project_serializer import (
     canonical_checksum, crc32_mpeg2, parse_model,
     thickness as validate_thickness, validate_layer_thickness,
 )
+# Explicit migration entry points: require a CaseRequest and scientific callbacks.
+# The historical batch/summary/ranking routines below are not admitted by this API.
+from python_tools.wufi_qualified_optimizer import (
+    evaluate_case as evaluate_qualified_case,
+    evaluate_sweep as evaluate_qualified_sweep,
+)
 import zipfile
 import xml.etree.ElementTree as ET
 import shutil
