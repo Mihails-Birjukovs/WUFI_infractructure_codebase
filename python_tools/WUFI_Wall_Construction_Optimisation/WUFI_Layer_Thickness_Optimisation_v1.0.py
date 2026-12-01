@@ -442,9 +442,8 @@ def create_checksum_files(
 
         checksum = crc32_mpeg2(xml_data)
 
-        checksum_path.write_text(
-            f"{xml_file_local_path.name}={checksum:08X}\n",
-            encoding="ascii",
+        checksum_path.write_bytes(
+            f"{xml_file_local_path.name}={checksum:X}\n".encode("ascii"),
         )
 
 def zip_comp_wufi_dirs(
