@@ -14,6 +14,12 @@ from python_tools.wufi_project_serializer import (
 from python_tools.wufi_qualified_optimizer import (
     evaluate_case as evaluate_qualified_case,
     evaluate_sweep as evaluate_qualified_sweep,
+    evaluate_case_report as evaluate_qualified_report,
+)
+from python_tools.wufi_legacy_objectives import water_summary as qualified_water_summary
+from python_tools.wufi_ranked_optimizer import (
+    evaluate_ranked_case as evaluate_qualified_ranked_case,
+    evaluate_ranked_sweep as evaluate_qualified_ranked_sweep,
 )
 import zipfile
 import xml.etree.ElementTree as ET

@@ -320,7 +320,7 @@ def evaluate(spec: EvaluationSpec, admit: Callable[[NativeEvidence], dict]):
         raise error
     return AdmittedEvaluation(d, project, asc, receipt, S.sha256(receipt))
 
-def score_admitted(result: AdmittedEvaluation, scorer: Callable[[Path], float]):
+def _evaluate_admitted(result: AdmittedEvaluation, scorer):
     """Only score an admitted, unchanged result. No failed-run penalty is inferred."""
     require(isinstance(result, AdmittedEvaluation), "NOT_ADMITTED", "Admission receipt required")
     require(result.receipt.is_file() and S.sha256(result.receipt) == result.receipt_sha,
@@ -341,8 +341,23 @@ def score_admitted(result: AdmittedEvaluation, scorer: Callable[[Path], float]):
         verify_manifest(data["snapshot_inputs"], "INPUT_MUTATION")
         verify_manifest(data["original_inputs"], "INPUT_MUTATION")
     check()
-    value = float(scorer(result.asc))
-    require(math.isfinite(value), "OBJECTIVE_INVALID", "Nonfinite objective")
+    value = scorer(result.asc)
     check()
     require(S.sha256(result.receipt) == result.receipt_sha, "NOT_ADMITTED", "Receipt changed during scoring")
     return value
+
+def score_admitted(result: AdmittedEvaluation, scorer: Callable[[Path], float]):
+    def checked(path):
+        value=float(scorer(path))
+        require(math.isfinite(value),"OBJECTIVE_INVALID","Nonfinite objective")
+        return value
+    return _evaluate_admitted(result,checked)
+
+def report_admitted(result: AdmittedEvaluation, reporter):
+    """Structured metrics; no reduction of a lexicographic rank to a scalar."""
+    def checked(path):
+        report=reporter(path)
+        require(isinstance(report,dict) and bool(report),"OBJECTIVE_INVALID","Nonempty structured report required")
+        # Round-trip normalizes to JSON and rejects NaN/Inf in nested results.
+        return json.loads(json.dumps(report,allow_nan=False))
+    return _evaluate_admitted(result,checked)

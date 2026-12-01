@@ -108,7 +108,7 @@ class AdapterTests(unittest.TestCase):
         contract=self.d/"contract.md";contract.write_bytes(b"synthetic contract")
         return Q.CaseRequest(self.source,A.FinalLayerThickness(3,".026"),self.out,exe,S.sha256(exe),
             self.d/"lock","111",1,"synthetic admission","synthetic objective",{str(contract):S.sha256(contract)})
-    def mock_native(self,request,admit,score):
+    def mock_native(self,request,admit,score,structured=False):
         class Child:
             pid=12345
             def wait(self,timeout):return 0
@@ -126,7 +126,7 @@ class AdapterTests(unittest.TestCase):
             (cwd/"candidate_0.asc").write_bytes(b"synthetic result")
             return Child()
         with patch.object(N.subprocess,"Popen",side_effect=fake),patch.object(N.subprocess,"run",return_value=subprocess.CompletedProcess([],0,stdout="INFO: no tasks")):
-            return Q.evaluate_case(request,admit,score)
+            return (Q.evaluate_case_report if structured else Q.evaluate_case)(request,admit,score)
     def test_complete_case_bridge(self):
         r=self.request()
         key,_=Q.identity(r)
@@ -156,4 +156,31 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaises(N.EvaluationFailure):list(Q.evaluate_sweep([r,r],lambda _:lambda x:{"passed":True},lambda _:lambda x:1.))
             self.assertEqual(q.call_count,1)
 
+    def test_structured_bridge(self):
+        r=self.request()
+        self.assertNotEqual(Q.identity(r)[0],Q.identity(r,True)[0])
+        x=self.mock_native(r,lambda _:{"passed":True},lambda _:{"rank":[0,.026,.2]},True)
+        self.assertEqual(x.report,{"rank":[0,.026,.2]})
+        self.assertEqual(x.evaluation_key,Q.identity(r,True)[0])
+        self.assertEqual(json.loads(x.report_receipt.read_text())["status"],"REPORTED_ADMITTED")
+        self.assertFalse((r.directory/"OBJECTIVE.json").exists())
+    def test_structured_bridge_rejects_nonfinite(self):
+        r=self.request()
+        with self.assertRaises(ValueError):
+            self.mock_native(r,lambda _:{"passed":True},lambda _:{"rank":[1,float("inf"),.026]},True)
+        self.assertFalse((r.directory/"REPORT.json").exists())
+        self.assertTrue((r.directory/"CASE_FAILED.json").is_file())
+    def test_structured_bridge_rejection(self):
+        r=self.request()
+        with self.assertRaises(N.EvaluationFailure):
+            self.mock_native(r,lambda _:{"passed":False},lambda _:self.fail("Rejected case reported"),True)
+        self.assertFalse((r.directory/"REPORT.json").exists())
+    def test_structured_bridge_mutation(self):
+        r=self.request()
+        def reporter(path):
+            path.write_bytes(b"changed")
+            return {"rank":[0,.026,.2]}
+        with self.assertRaises(N.EvaluationFailure):
+            self.mock_native(r,lambda _:{"passed":True},reporter,True)
+        self.assertFalse((r.directory/"REPORT.json").exists())
 if __name__=="__main__":unittest.main()
